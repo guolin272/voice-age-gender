@@ -62,9 +62,14 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=C.LEARNING_RATE)
     ap.add_argument("--gender-weight", type=float, default=C.GENDER_LOSS_WEIGHT)
     ap.add_argument("--workers", type=int, default=C.NUM_WORKERS)
+    ap.add_argument("--seed", type=int, default=C.SEED,
+                    help="Zufallsstartwert; mehrere Seeds -> Mittelwert +- Streuung")
     args = ap.parse_args()
 
-    torch.manual_seed(C.SEED)
+    # Seed fixiert Gewichts-Initialisierung (Koepfe, bzw. alles bei --no-pretrained),
+    # Batch-Reihenfolge und Dropout -> Lauf ist reproduzierbar.
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     use_amp = device == "cuda"
     print(f"Geraet: {device}" + (f" ({torch.cuda.get_device_name(0)})" if use_amp else ""))
@@ -109,10 +114,16 @@ def main() -> None:
 
         va, vg = evaluate(model, val_dl, device)
         # Auswahlkriterium: Alter ist die schwierige Hauptaufgabe -> staerker gewichtet.
-        score = 0.75 * va["uar"] + 0.25 * vg["uar"]
+        # Wird das Geschlecht nicht trainiert (gender_weight = 0), ist sein UAR nur
+        # Zufall und darf die Modellauswahl nicht beeinflussen.
+        if args.gender_weight > 0:
+            score = 0.75 * va["uar"] + 0.25 * vg["uar"]
+        else:
+            score = va["uar"]
         history.append({"epoch": epoch, "train_loss": total / n, "val_age_uar": va["uar"],
                         "val_age_acc": va["accuracy"], "val_gender_uar": vg["uar"],
-                        "val_gender_acc": vg["accuracy"], "lr": sched.get_last_lr()[0]})
+                        "val_gender_acc": vg["accuracy"], "score": score,
+                        "lr": sched.get_last_lr()[0]})
         print(f"Epoche {epoch:2d} | Loss {total / n:.4f} | Alter UAR {va['uar']:.3f} | "
               f"Geschlecht UAR {vg['uar']:.3f} | {time.time() - t0:.0f}s")
 

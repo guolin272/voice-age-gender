@@ -79,12 +79,11 @@ python -m src.evaluate                                                # Test-Met
 python -m src.baseline                                                # Vergleich: MFCC + LogReg
 ```
 
-Optionale Vergleichsläufe:
+Vergleichsläufe (Ablationen) mit je 3 Seeds, Auswertung nur auf Validierung:
 
-```bash
-python -m src.train --no-pretrained --run-name scratch          # ohne ImageNet-Vortraining
-python -m src.train --gender-weight 0 --run-name age_only       # nur Alter (kein Multi-Task)
-python -m src.evaluate --run-name scratch
+```powershell
+.\run_ablations.ps1          # pretrained / scratch / age_only, jeweils Seeds 1-3
+python -m src.summarize_runs  # Mittelwert ± Standardabweichung
 ```
 
 Alle Parameter stehen zentral in [`src/config.py`](src/config.py).
@@ -102,6 +101,7 @@ src/model.py         ResNet18 mit zwei Koepfen
 src/train.py         Training (AdamW, Cosine-LR, Mixed Precision, Early Stopping)
 src/evaluate.py      Test-Auswertung, Confusion Matrices, Fairness nach Geschlecht
 src/baseline.py      MFCC + Logistische Regression
+src/summarize_runs.py  Ablationen ueber Seeds zusammenfassen
 docs/                Entscheidungslog, Paper-Entwurf, Poster-Inhalt, Fachgespraech-Vorbereitung
 results/             Statistiken, Lernkurven, Metriken
 ```
