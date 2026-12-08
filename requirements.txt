@@ -1,0 +1,10 @@
+# PyTorch bitte VORHER mit CUDA-Unterstuetzung installieren (siehe README):
+#   pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+numpy
+pandas
+scikit-learn
+matplotlib
+librosa
+soundfile>=0.12
+tqdm
+gradio>=4.0
