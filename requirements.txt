@@ -8,3 +8,5 @@ librosa
 soundfile>=0.12
 tqdm
 gradio>=4.0
+transformers      # wav2vec 2.0 (Hauptmodell)
+opensmile         # nur fuer die eGeMAPS-Baseline

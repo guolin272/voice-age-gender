@@ -22,7 +22,8 @@ from torch.utils.data import DataLoader
 
 from . import config as C
 from .dataset import SpectrogramDataset
-from .metrics import full_report
+from .metrics import bootstrap_uar, full_report
+import pandas as pd
 from .model import load_model
 
 
@@ -54,6 +55,12 @@ def main() -> None:
     pa, pg = torch.cat(pa).numpy(), torch.cat(pg).numpy()
 
     rep = full_report(ds.age, pa, ds.gender, pg)
+    # 95-%-Konfidenzintervall per Bootstrap ueber Sprecher (fuer den fairen Vergleich mit wav2vec)
+    df = pd.read_csv(C.SPLIT_DIR / f"{args.split}.csv")
+    spk = df.client_id.to_numpy()[np.flatnonzero(np.load(C.FEATURE_DIR / f"{args.split}_labels.npz")["valid"])]
+    if len(spk) == len(pa):
+        rep["age"]["uar_ci95"] = bootstrap_uar(ds.age, pa, spk)
+        rep["gender"]["uar_ci95"] = bootstrap_uar(ds.gender, pg, spk)
     out = C.RESULTS_DIR / f"{args.run_name}_{args.split}"
     with open(f"{out}_metrics.json", "w") as f:
         json.dump(rep, f, indent=2)
@@ -62,7 +69,8 @@ def main() -> None:
 
     print(f"=== {args.run_name} auf {args.split} ({len(ds):,} Clips) ===")
     for k, v in rep.items():
-        print(f"{k:12s} UAR {v['uar']:.3f} | Acc {v['accuracy']:.3f} | Macro-F1 {v['macro_f1']:.3f} | n={v['n']}")
+        ci = f" | 95-%-KI [{v['uar_ci95'][0]:.3f}, {v['uar_ci95'][1]:.3f}]" if "uar_ci95" in v else ""
+        print(f"{k:12s} UAR {v['uar']:.3f} | Acc {v['accuracy']:.3f} | Macro-F1 {v['macro_f1']:.3f} | n={v['n']}{ci}")
     print(f"Gespeichert: {out}_metrics.json, *_cm_age.png, *_cm_gender.png")
 
 

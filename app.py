@@ -1,7 +1,8 @@
 """Interaktive Demo fuer die KI-CON (Gradio).
 
 Start:
-    python app.py                 # lokal: http://127.0.0.1:7860
+    python app.py                 # lokal: http://127.0.0.1:7860 (Hauptmodell wav2vec 2.0)
+    python app.py --model resnet  # Vergleichsmodell ResNet18 auf Log-Mel
     python app.py --share         # oeffentlicher HTTPS-Link -> Handy-Mikro per QR-Code
     python app.py --ssl cert.pem key.pem   # HTTPS im lokalen WLAN ohne Internet
 
@@ -27,6 +28,22 @@ from src.model import AgeGenderNet, load_model
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 MODEL: AgeGenderNet | None = None
 DEMO_MODE = False
+BACKEND = "wav2vec"          # "wav2vec" (Hauptmodell) oder "resnet" (Vergleich)
+W2V = None                   # W2VFeaturizer
+W2V_CLF = None               # dict mit LogReg fuer Alter und Geschlecht
+
+
+def init_wav2vec(path: Path) -> None:
+    """wav2vec 2.0 (eingefroren) + gespeicherte LogReg laden."""
+    global W2V, W2V_CLF
+    import joblib
+    from src.w2v import W2VFeaturizer
+    if not path.exists():
+        raise SystemExit(f"{path} fehlt. Erst `python -m src.train_w2v` ausfuehren "
+                         "oder mit `--model resnet` starten.")
+    W2V_CLF = joblib.load(path)
+    W2V = W2VFeaturizer(DEVICE, W2V_CLF["model_name"], W2V_CLF["layer"])
+    print(f"wav2vec 2.0 geladen ({W2V_CLF['model_name']}, Schicht {W2V_CLF['layer']}) auf {DEVICE}")
 
 
 def init_model(ckpt: Path) -> None:
@@ -48,7 +65,8 @@ def plot_spectrogram(spec: np.ndarray):
     im = ax.imshow(spec, origin="lower", aspect="auto", cmap="magma",
                    extent=[0, t_max, 0, C.N_MELS])
     ax.set_xlabel("Zeit [s]"); ax.set_ylabel("Mel-Band")
-    ax.set_title("Dein Mel-Spektrogramm (das sieht das Modell)")
+    ax.set_title("Dein Mel-Spektrogramm (das sieht das Modell)" if BACKEND == "resnet"
+                 else "Dein Mel-Spektrogramm (wav2vec hoert das rohe Signal)")
     fig.colorbar(im, ax=ax, label="dB")
     fig.tight_layout()
     return fig
@@ -65,12 +83,18 @@ def predict(audio):
     if duration < 1.5:
         return None, None, None, "Aufnahme zu kurz, bitte mindestens 2 Sekunden sprechen."
 
-    spec = waveform_to_logmel(wave, sr)                         # (F, T) in dB
-    x = normalize(torch.from_numpy(spec)).unsqueeze(0).unsqueeze(0).to(DEVICE)
-    with torch.no_grad():
-        la, lg = MODEL(x)
-    p_age = torch.softmax(la, 1)[0].cpu().numpy()
-    p_gender = torch.softmax(lg, 1)[0].cpu().numpy()
+    spec = waveform_to_logmel(wave, sr)                         # (F, T) in dB, fuer die Anzeige
+    if BACKEND == "wav2vec":
+        from src.w2v import clean_wave
+        feat = W2V(clean_wave(wave, sr))[None, :]
+        p_age = W2V_CLF["age"].predict_proba(feat)[0]
+        p_gender = W2V_CLF["gender"].predict_proba(feat)[0]
+    else:
+        x = normalize(torch.from_numpy(spec)).unsqueeze(0).unsqueeze(0).to(DEVICE)
+        with torch.no_grad():
+            la, lg = MODEL(x)
+        p_age = torch.softmax(la, 1)[0].cpu().numpy()
+        p_gender = torch.softmax(lg, 1)[0].cpu().numpy()
 
     age = {c: float(p) for c, p in zip(C.AGE_CLASSES, p_age)}
     gender = {c: float(p) for c, p in zip(C.GENDER_CLASSES, p_gender)}
@@ -84,9 +108,13 @@ def build_ui() -> gr.Blocks:
     with gr.Blocks(title="Voice Age & Gender Estimation", delete_cache=(600, 600)) as demo:
         gr.Markdown(
             "# 🎙️ Wie alt klingt deine Stimme?\n"
-            "Lies den Satz unten vor (ca. 4 Sekunden). Ein CNN (ResNet18) schaetzt aus dem "
-            "Mel-Spektrogramm deine **Altersgruppe** und dein **Geschlecht**. Die Balken zeigen, "
-            "wie sicher sich das Modell ist.\n\n"
+            + ("Lies den Satz unten vor (ca. 4 Sekunden). Ein vortrainiertes Sprachmodell "
+               "(**wav2vec 2.0**) beschreibt deine Stimme, eine logistische Regression schaetzt "
+               "daraus deine **Altersgruppe** und dein **Geschlecht**. "
+               if BACKEND == "wav2vec" else
+               "Lies den Satz unten vor (ca. 4 Sekunden). Ein CNN (ResNet18) schaetzt aus dem "
+               "Mel-Spektrogramm deine **Altersgruppe** und dein **Geschlecht**. ")
+            + "Die Balken zeigen, wie sicher sich das Modell ist.\n\n"
             "> *\"Die Sonne scheint heute ueber dem Rhein und alle gehen spazieren.\"*\n\n"
             "Die App speichert keine Aufnahmen dauerhaft."
         )
@@ -112,14 +140,21 @@ def build_ui() -> gr.Blocks:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--checkpoint", type=Path,
-                    default=C.CHECKPOINT_DIR / "resnet18_pretrained.pt")
+    ap.add_argument("--model", choices=["wav2vec", "resnet"], default="wav2vec",
+                    help="wav2vec = Hauptmodell, resnet = Vergleichsmodell")
+    ap.add_argument("--checkpoint", type=Path, default=None,
+                    help="Standard: checkpoints/wav2vec_logreg.joblib bzw. resnet18_pretrained.pt")
     ap.add_argument("--share", action="store_true", help="oeffentlicher HTTPS-Link (gradio.live)")
     ap.add_argument("--ssl", nargs=2, metavar=("CERT", "KEY"), help="eigenes Zertifikat fuer HTTPS im LAN")
     ap.add_argument("--port", type=int, default=7860)
     args = ap.parse_args()
 
-    init_model(args.checkpoint)
+    global BACKEND
+    BACKEND = args.model
+    if BACKEND == "wav2vec":
+        init_wav2vec(args.checkpoint or C.CHECKPOINT_DIR / "wav2vec_logreg.joblib")
+    else:
+        init_model(args.checkpoint or C.CHECKPOINT_DIR / "resnet18_pretrained.pt")
     kw = dict(server_port=args.port, share=args.share)
     if args.ssl:
         kw.update(server_name="0.0.0.0", ssl_certfile=args.ssl[0],

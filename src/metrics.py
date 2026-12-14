@@ -32,3 +32,22 @@ def full_report(age_true, age_pred, g_true, g_pred) -> dict:
         if m.any():
             out[name] = summarize(age_true[m], age_pred[m])
     return out
+
+
+def bootstrap_uar(y_true, y_pred, groups, n_boot: int = 1000, seed: int = 0) -> tuple[float, float]:
+    """95-%-Konfidenzintervall der UAR per Bootstrap ueber SPRECHER.
+
+    Clips derselben Person sind nicht unabhaengig, deshalb werden ganze
+    Sprecher gezogen (mit Zuruecklegen), nicht einzelne Clips.
+    """
+    y_true, y_pred, groups = map(np.asarray, (y_true, y_pred, groups))
+    spk, inv = np.unique(groups, return_inverse=True)
+    idx_by_spk = [np.flatnonzero(inv == i) for i in range(len(spk))]
+    rng = np.random.default_rng(seed)
+    vals = []
+    for _ in range(n_boot):
+        pick = rng.integers(0, len(spk), len(spk))
+        idx = np.concatenate([idx_by_spk[i] for i in pick])
+        vals.append(balanced_accuracy_score(y_true[idx], y_pred[idx]))
+    lo, hi = np.percentile(vals, [2.5, 97.5])
+    return float(lo), float(hi)
