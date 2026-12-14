@@ -24,19 +24,41 @@ Audio (Mikrofon/Datei)
 - **Daten:** [Mozilla Common Voice](https://commonvoice.mozilla.org) Scripted Speech 27.0, Deutsch (CC0), Alters- und Geschlechtsangaben der Sprecher*innen selbst angegeben
 - **Aufteilung nach Sprecher** (nicht nach Clip), damit keine Stimme in Training und Test vorkommt
 - **Multi-Task-Learning:** gemeinsamer CNN-Rumpf, Verlust = CE(Alter) + 0,5 · CE(Geschlecht), Klassen gewichtet
-- **Baseline zum Vergleich:** MFCC-Statistiken + Logistische Regression
+- **Baselines zum Vergleich:** MFCC-Statistiken, eGeMAPS (openSMILE) und eingefrorenes wav2vec 2.0 (XLS-R), jeweils + Logistische Regression
 - **Metrik:** UAR (Unweighted Average Recall), da die Klassen unausgeglichen sind
 
 Warum diese Entscheidungen getroffen wurden und welche Alternativen es gab: [`docs/decisions.md`](docs/decisions.md)
 
 ## Ergebnisse
 
-| Modell | Alter UAR | Geschlecht UAR |
+Testset: 6.063 Clips von 639 Sprecher*innen, die nie im Training vorkamen. Alle Ansätze nutzen dieselben Clips und denselben Sprecher-Split.
+
+| Ansatz | Alter UAR | Geschlecht UAR | Alter UAR (m) | Alter UAR (w) |
+|---|---|---|---|---|
+| Zufall | 0,25 | 0,50 | 0,25 | 0,25 |
+| MFCC + LogReg (Baseline) | 0,35 | 0,92 | 0,36 | 0,31 |
+| eGeMAPS + LogReg | 0,39 | 0,93 | 0,39 | 0,42 |
+| **ResNet18 auf Log-Mel (Demo-Modell)** | **0,46** | **0,93** | 0,46 | 0,44 |
+| wav2vec 2.0 XLS-R (eingefroren) + LogReg | **0,61** | 0,93 | 0,61 | 0,61 |
+
+**Ablation** (Validierung, Mittel ± Std über 3 Seeds):
+
+| Variante | Alter UAR | Geschlecht UAR |
 |---|---|---|
-| Zufall | 0,25 | 0,50 |
-| MFCC + LogReg (Baseline) | TODO | TODO |
-| ResNet18 ohne Vortraining | TODO | TODO |
-| **ResNet18 vortrainiert (Multi-Task)** | **TODO** | **TODO** |
+| ResNet18 vortrainiert, Multi-Task | 0,478 ± 0,015 | 0,955 ± 0,006 |
+| ResNet18 ohne Vortraining | 0,436 ± 0,005 | 0,956 ± 0,004 |
+| ResNet18 vortrainiert, nur Alter | 0,481 ± 0,018 | – |
+
+**Erkenntnisse**
+
+- Geschlecht ist mit allen Ansätzen ähnlich gut lösbar (ca. 0,93), schon einfache Merkmale reichen.
+- Beim Alter ist Vortraining der wichtigste Hebel: ImageNet bringt ca. +4 Punkte, ein auf Sprache vortrainiertes Modell (wav2vec 2.0) ca. +15 Punkte gegenüber dem ResNet18.
+- Geschlecht mitzulernen hilft dem Alter nicht (0,478 vs. 0,481).
+- Das ResNet18 überfittet ab ca. Epoche 3: Der Train-Loss fällt weiter, die Val-UAR stagniert bei ca. 0,47.
+- Fehler beim Alter liegen meist in der Nachbargruppe; 60+ wird oft als 40–59 erkannt.
+- Für die Demo bleibt das ResNet18, weil es klein (ca. 11 Mio. Parameter) und echtzeitfähig ist; XLS-R hat ca. 300 Mio.
+
+Vollständige Tabelle: [`results/comparison.md`](results/comparison.md)
 
 ## Installation
 
@@ -51,6 +73,15 @@ python -m venv .venv
 # PyTorch mit CUDA (fuer CPU: --index-url weglassen)
 pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
 pip install -r requirements.txt
+
+# nur für die alternativen Baselines (eGeMAPS, wav2vec 2.0)
+pip install opensmile transformers
+```
+
+Nur für die Demo auf einem Laptop ohne GPU reicht die CPU-Version von PyTorch:
+
+```bash
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
 ```
 
 ## Nur die Demo ausprobieren
@@ -79,6 +110,16 @@ python -m src.evaluate                                                # Test-Met
 python -m src.baseline                                                # Vergleich: MFCC + LogReg
 ```
 
+Alternative Merkmale (gleiche Clips, gleicher Split, gleiche LogReg):
+
+```bash
+python -m src.alt_baselines --method egemaps     # 88 eGeMAPS-Merkmale (openSMILE), CPU
+python -m src.alt_baselines --method wav2vec     # wav2vec 2.0 XLS-R, eingefroren, GPU empfohlen
+python -m src.compare_results                    # Vergleichstabelle -> results/comparison.md
+```
+
+Bei wav2vec werden vier Schichten (6, 12, 18, 24) gespeichert; die beste wird auf dem Validierungsset gewählt. Mit `--limit 300` läuft ein kurzer Test.
+
 Vergleichsläufe (Ablationen) mit je 3 Seeds, Auswertung nur auf Validierung:
 
 ```powershell
@@ -102,6 +143,8 @@ src/train.py         Training (AdamW, Cosine-LR, Mixed Precision, Early Stopping
 src/evaluate.py      Test-Auswertung, Confusion Matrices, Fairness nach Geschlecht
 src/baseline.py      MFCC + Logistische Regression
 src/summarize_runs.py  Ablationen ueber Seeds zusammenfassen
+src/alt_baselines.py   Alternative Merkmale: eGeMAPS und wav2vec 2.0 + LogReg
+src/compare_results.py Vergleichstabelle aller Ansaetze
 docs/                Entscheidungslog, Paper-Entwurf, Poster-Inhalt, Fachgespraech-Vorbereitung
 results/             Statistiken, Lernkurven, Metriken
 ```
@@ -109,9 +152,18 @@ results/             Statistiken, Lernkurven, Metriken
 ## Grenzen
 
 - Alter und Geschlecht sind **Selbstangaben** und nur grob erfasst (Jahrzehnte, binäres Geschlecht).
-- Die Klasse <20 ist im Datensatz deutlich seltener als die anderen.
-- Die Ergebnisse gelten für vorgelesenes Deutsch. Dialekte, Krankheit, Mikrofon und Raum beeinflussen die Vorhersage.
+- Unausgeglichene Daten: ca. 85 % der Clips stammen von Männern, und in Validierung und Test gibt es nur 45 Sprecher*innen über 60.
+- Das ResNet18 überfittet früh und ist **überkonfident**: Es nennt teils hohe Wahrscheinlichkeiten, obwohl es falsch liegt.
+- Das Modell hört stark auf die Tonhöhe und lässt sich durch eine verstellte Stimme täuschen.
+- Die Ergebnisse gelten für vorgelesenes Deutsch. Dialekte, Krankheit, Mikrofon, Raum und Hintergrundgeräusche beeinflussen die Vorhersage.
+- wav2vec 2.0 XLS-R wurde u. a. auf Common-Voice-Audio vortrainiert (ohne Alters- oder Geschlechtslabels); ein kleiner Vorteil durch bekannte Daten ist nicht ausgeschlossen. Der Vergleich beruht auf einem Lauf.
 - **Nicht** für Entscheidungen über Personen gedacht: Das ist ein Forschungsprototyp.
+
+## Nächste Schritte
+
+- wav2vec 2.0 als Hauptmodell prüfen (eventuell auch in der Demo)
+- Robustheit gegen Rauschen und Tonhöhenverschiebung messen
+- Bessere Stille-Erkennung (VAD) für Aufnahmen mit Hintergrundgeräuschen
 
 ## Lizenz
 
